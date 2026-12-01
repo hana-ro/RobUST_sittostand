@@ -4,8 +4,11 @@ using Unity.Mathematics;
 /// Assist-as-needed control for one body segment: a 2D tunnel around its reference path in the sagittal
 /// plane (robot X and Z), with no timing, so the subject sets the pace. Each tick the body is projected
 /// onto the path: d is its distance from the nearest point N, and s is how far N is along the path.
-/// Normal force, toward N:
-///   Fn = 0 if d &lt;= InnerRadius, linear to MaxForce at OuterRadius, MaxForce beyond
+/// Normal force, toward N, a logistic (sigmoid) profile as in CAREX (Mao et al. 2015):
+///   Fn = MaxForce / (1 + exp(-Steepness * (d - TunnelRadius)))
+/// It is 50% of MaxForce at TunnelRadius, midway between InnerRadius and OuterRadius, and its steepest
+/// slope matches the old linear ramp between them, so it is near 0 well inside InnerRadius and near
+/// MaxForce well beyond OuterRadius, with no kinks.
 /// Tangential force, along the path at N:
 ///   Ft = K_t * (1 - d / OuterRadius) * onset(s)
 /// where onset rises from 0 to 1 between OnsetDistance and OnsetDistance + OnsetRamp of the subject's own
@@ -14,10 +17,14 @@ using Unity.Mathematics;
 /// </summary>
 public class AssistAsNeededController : BaseController<Wrench>
 {
-    /// <summary>Inside this distance from the path there is no normal force [m]</summary>
+    /// <summary>Normal force is about 12% of its maximum here; also the deviation scale (Deviation = 1) [m]</summary>
     public const double InnerRadius = 0.03;
-    /// <summary>Normal force is at its maximum, and tangential force zero, from this distance on [m]</summary>
+    /// <summary>Normal force is about 88% of its maximum here, and tangential force reaches zero [m]</summary>
     public const double OuterRadius = 0.06;
+    /// <summary>Distance at which the normal force is exactly half its maximum, D_n [m]</summary>
+    public const double TunnelRadius = 0.5 * (InnerRadius + OuterRadius);
+    /// <summary>Logistic steepness N_s, chosen so its peak slope MaxForce * N_s / 4 equals the linear MaxForce / (OuterRadius - InnerRadius) [1/m]</summary>
+    public const double Steepness = 4.0 / (OuterRadius - InnerRadius);
     private const double OnsetDistance = 0.03; // progress the subject makes alone before the push starts [m]
     private const double OnsetRamp = 0.02;     // progress over which the push ramps in [m]
     private const int SearchWindow = 5;        // path segments searched either side of the last match
@@ -41,7 +48,7 @@ public class AssistAsNeededController : BaseController<Wrench>
     /// <summary>The path point this many points ahead of the nearest point, stopping at the end.</summary>
     public double3 PathAhead(int points) => path[math.min(segment + points, path.Length - 1)];
 
-    /// <param name="maxForce">Normal force reached at OuterRadius and beyond [N]</param>
+    /// <param name="maxForce">Normal force approached far from the path, F_max [N]</param>
     /// <param name="tangentialForce">Largest push along the path, K_t [N]</param>
     public AssistAsNeededController(double maxForce, double tangentialForce)
     {
@@ -99,9 +106,9 @@ public class AssistAsNeededController : BaseController<Wrench>
         Progress = s / total;
         if (Progress >= 1.0) Completed = true;
 
-        double3 normal = d > InnerRadius
-            ? toPath / d * math.saturate((d - InnerRadius) / (OuterRadius - InnerRadius)) * maxForce
-            : double3.zero;
+        // Logistic is nonzero at every d, so guard the direction on the path itself (d = 0)
+        double3 normal = math.normalizesafe(toPath)
+            * maxForce / (1.0 + math.exp(-Steepness * (d - TunnelRadius)));
         double3 tangent = math.normalizesafe(Sagittal(path[best + 1] - path[best]));
         double push = tangentialForce
             * math.saturate(1.0 - d / OuterRadius)
