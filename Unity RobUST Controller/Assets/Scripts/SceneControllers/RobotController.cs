@@ -151,7 +151,7 @@ public class RobotController : MonoBehaviour
     [Header("Data Logging")]
     [Tooltip("Check this to record data to RAM. It will be saved to disk on Stop. Always on in baseline phases.")]
     [SerializeField] private volatile bool isLogging = false;
-    [Tooltip("Saves to <Subject ID>/Baseline, /Test (PRE_TEST, POST_TEST) or /Intervention. BASELINE_NO_ROBOT runs in OFF, BASELINE_TRANSPARENT in TRANSPARENT.")]
+    [Tooltip("Saves to <Subject ID>/Baseline, /Test (PRE_TEST, POST_TEST) or /Intervention. Every phase starts in OFF; select a mode with the keyboard.")]
     [SerializeField] private PHASE phase = PHASE.INTERVENTION;
     [Tooltip("Optional file name. Leave empty for <Subject ID>_<Phase>_T<number>.")]
     [SerializeField] private string sessionName = "";
@@ -253,6 +253,7 @@ public class RobotController : MonoBehaviour
         double mockSeatedZ = robotDescription.FloorZ + chairHeight + 0.10;
         mockEEPose_RF = MakePose(new double3(0.2, 0.825, mockSeatedZ + 0.15), quaternion.RotateZ(-math.PI / 2));
         mockComPose_RF = MakePose(new double3(0.2, 0.825, mockSeatedZ), quaternion.identity);
+        currentControlMode = CONTROL_MODE.OFF; // Every phase starts stopped; choose a mode explicitly with the keyboard.
         bool isEETrajectoryLoaded = LoadTrajectories();
         if (comTrajDisplacements != null)
         {
@@ -261,13 +262,8 @@ public class RobotController : MonoBehaviour
             if (isEETrajectoryLoaded)
                 eeAssistController = new AssistAsNeededController(EEMaxForceFraction * bodyWeight, EETangentialForceFraction * bodyWeight);
         }
-        else if (FollowsPath(currentControlMode))
-        {
-            currentControlMode = CONTROL_MODE.OFF; // the Inspector can start here without a CoM trajectory
-        }
         if (IsBaseline)
         {
-            currentControlMode = phase == PHASE.BASELINE_NO_ROBOT ? CONTROL_MODE.OFF : CONTROL_MODE.TRANSPARENT;
             isLogging = true;
             Debug.Log($"[RobotController] {phase}: {currentControlMode}, logging on. Space starts the countdown; stop Play to save the trial.");
         }
@@ -330,9 +326,11 @@ public class RobotController : MonoBehaviour
 
         if (IsBaseline)
         {
-            // The phase sets the mode: Space records, O stops the motors
+            // Space records, O stops the motors; T enables transparent mode for transparent baseline.
             if (Keyboard.current.spaceKey.wasPressedThisFrame) TriggerOrToggleTrajectory();
             if (Keyboard.current.oKey.wasPressedThisFrame) SetControlMode(CONTROL_MODE.OFF);
+            if (phase == PHASE.BASELINE_TRANSPARENT && Keyboard.current.tKey.wasPressedThisFrame)
+                SetControlMode(CONTROL_MODE.TRANSPARENT);
             return;
         }
 

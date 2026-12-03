@@ -1,11 +1,11 @@
-"""Builds a subject's own sit-to-walk path from their cut transparent baseline trials.
+"""Builds a subject's own sit-to-walk paths from cut NoRobot and transparent baseline trials.
 
 Usage: python build_subject_path.py [ExperimentLogs/<ID> folder]   (no argument: pick the folder)
-Reads <ID>/Baseline/Truncated/*.csv (from cut_trials.py) and keeps the TRANSPARENT trials. Each trial is
-normalized as in trunk_trajectory_analysis.py: zeroed at its first sample, AP/ML in % leg length, vertical
-in % rise height (leg length minus the seated pelvis height at the first sample, for both segments).
-One GPR per axis over all trials gives <ID>/SitToWalk_GPR_<Pelvis|Trunk>_<ID>_normalized.csv, in the
-group CSV format, and a sagittal plot of the trials, the subject mean and the group mean.
+Reads <ID>/Baseline/Truncated/*.csv (from cut_trials.py), separating NoRobot (OFF) and transparent
+(TRANSPARENT) baseline trials. Each trial is normalized as in trunk_trajectory_analysis.py: zeroed at
+its first sample, AP/ML in % leg length, vertical in % rise height. One GPR per axis and condition
+exports the same mean and SD metrics as the group CSV format. Transparent paths retain the legacy
+filename used by Unity; NoRobot paths include a _NoRobot suffix.
 Positions are the virtual front points that assist-as-needed tracks. Robot frame: forward = -x, left = -y.
 """
 import sys
@@ -20,6 +20,7 @@ from trunk_trajectory_analysis import N_TIME_POINTS, fit_and_predict_gpr
 HERE = Path(__file__).parent
 SEGMENTS = {"Pelvis": "CoM", "Trunk": "EE"}
 TAU = np.linspace(0, 1, N_TIME_POINTS)
+CONDITIONS = {"NoRobot": "OFF", "Transparent": "TRANSPARENT"}
 
 
 def normalize(d, prefix):
@@ -40,29 +41,68 @@ def main(args):
     else:
         from tkinter import Tk, filedialog
         Tk().withdraw()
-        folder = Path(filedialog.askdirectory(title="Select the subject folder (ExperimentLogs/<ID>)"))
+        folder = Path(filedialog.askdirectory(
+            title="Select the subject folder or its Baseline/Truncated folder"))
+    selected = folder
+    if selected.name.lower() == "truncated" and selected.parent.name.lower() == "baseline":
+        folder = selected.parent.parent
+        trials_folder = selected
+    elif selected.name.lower() == "baseline":
+        folder = selected.parent
+        trials_folder = selected / "Truncated"
+    else:
+        trials_folder = selected / "Baseline" / "Truncated"
     sid = folder.name
-    files = sorted((folder / "Baseline" / "Truncated").glob("*.csv"))
-    trials = [d for d in map(pd.read_csv, files) if d["ControlMode"].iloc[-1] == "TRANSPARENT"]
-    if not trials:
-        sys.exit(f"No cut TRANSPARENT trials in {folder / 'Baseline' / 'Truncated'}")
-    print(f"{sid}: {len(trials)} transparent trials")
+    files = sorted(trials_folder.glob("*.csv"))
+    trials_by_condition = {name: [] for name in CONDITIONS}
+    for path in files:
+        d = pd.read_csv(path)
+        if "ControlMode" not in d.columns:
+            print(f"  skipping {path.name}: missing ControlMode column")
+            continue
+        mode = d["ControlMode"].dropna().astype(str).str.strip().str.upper().mode()
+        if mode.empty:
+            print(f"  skipping {path.name}: no ControlMode values")
+            continue
+        condition = next((name for name, control_mode in CONDITIONS.items()
+                          if mode.iloc[0] == control_mode), None)
+        if condition is None:
+            print(f"  skipping {path.name}: unsupported baseline ControlMode {mode.iloc[0]}")
+            continue
+        trials_by_condition[condition].append(d)
+
+    for condition, trials in trials_by_condition.items():
+        print(f"{sid}: {len(trials)} {condition} baseline trials")
+    if not any(trials_by_condition.values()):
+        sys.exit(f"No cut NoRobot (OFF) or transparent (TRANSPARENT) trials in {trials_folder}")
 
     fig, axes = plt.subplots(1, 2, figsize=(13, 6), layout="constrained")
     for ax, (segment, prefix) in zip(axes, SEGMENTS.items()):
-        norm = np.array([normalize(d, prefix) for d in trials])  # trials x axes x time
-        fits = [fit_and_predict_gpr(np.tile(TAU, len(norm)), norm[:, i].ravel(), TAU) for i in range(3)]
-        out = folder / f"SitToWalk_GPR_{segment}_{sid}_normalized.csv"
-        pd.DataFrame({
-            "tau": TAU,
-            "delta_AP_forward_pct": fits[0][0], "delta_Vertical_up_pct": fits[1][0], "delta_ML_left_pct": fits[2][0],
-            "sd_AP_pct": fits[0][1], "sd_Vertical_pct": fits[1][1], "sd_ML_pct": fits[2][1],
-        }).to_csv(out, index=False, float_format="%.15g")
-        print(f"  saved {out}")
+        for color, (condition, trials) in zip(("C0", "C2"), trials_by_condition.items()):
+            if not trials:
+                continue
+            norm = np.array([normalize(d, prefix) for d in trials])  # trials x axes x time
+            fits = [fit_and_predict_gpr(np.tile(TAU, len(norm)), norm[:, i].ravel(), TAU) for i in range(3)]
+            metrics = pd.DataFrame({
+                "tau": TAU,
+                "delta_AP_forward_pct": fits[0][0], "delta_Vertical_up_pct": fits[1][0], "delta_ML_left_pct": fits[2][0],
+                "sd_AP_pct": fits[0][1], "sd_Vertical_pct": fits[1][1], "sd_ML_pct": fits[2][1],
+            })
+            suffix = "_NoRobot" if condition == "NoRobot" else ""
+            out = folder / f"SitToWalk_GPR_{segment}_{sid}{suffix}_normalized.csv"
+            metrics.to_csv(out, index=False, float_format="%.15g")
+            print(f"  saved {condition} {segment} path ({len(norm)} trials): {out}")
+            if condition == "Transparent":
+                # Explicit condition-named copy for comparisons; keep the legacy Unity filename above.
+                explicit = folder / f"SitToWalk_GPR_{segment}_{sid}_Transparent_normalized.csv"
+                metrics.to_csv(explicit, index=False, float_format="%.15g")
+                print(f"  saved {condition} comparison path: {explicit}")
 
-        for trial in norm:
-            ax.plot(trial[0], trial[1], color="0.7", lw=1)
-        ax.plot(fits[0][0], fits[1][0], "k", lw=2.5, label=f"{sid} GPR mean ({len(norm)} trials)")
+            for trial in norm:
+                ax.plot(trial[0], trial[1], color=color, alpha=0.25, lw=1)
+            ax.plot(fits[0][0], fits[1][0], color=color, lw=2.5,
+                    label=f"{sid} {condition} GPR mean ({len(norm)} trials)")
+
         group = pd.read_csv(HERE / f"SitToWalk_GPR_{segment}_NoVR_normalized.csv")
         ax.plot(group["delta_AP_forward_pct"], group["delta_Vertical_up_pct"], "--", color="C1", lw=2,
                 label="Group mean (NoVR)")

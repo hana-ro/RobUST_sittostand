@@ -3,9 +3,9 @@
 Usage: python cut_trials.py [Baseline folder or trial CSVs]   (no argument: pick a folder)
   Left click = start, right click = end (any panel; zoom/pan with the toolbar first if needed).
   Enter = save, n = skip, q = quit.
-Tracker and force plate columns are filtered over the whole trial (4th-order 6 Hz low-pass Butterworth,
-zero-phase) before plotting and saving. Cut trials go to <folder>/Truncated/ with the same columns,
-and each cut is appended to Truncated/cuts.csv. Trials already in Truncated/ are skipped.
+Filtered tracker-derived pelvis height and trunk flexion are shown to guide cut-point placement
+(4th-order 6 Hz low-pass Butterworth, zero-phase). Saved cuts retain the original, unfiltered CSV
+values and columns. Each cut is appended to Truncated/cuts.csv. Trials already in Truncated/ are skipped.
 Robot frame: forward = -x, up = +z.
 """
 import sys
@@ -18,15 +18,19 @@ from scipy.signal import butter, filtfilt
 
 FS = 100.0  # Hz, RobotController log rate
 B, A = butter(4, 6.0, fs=FS)
-FILTERED = ("CoM_m", "EE_m", "CoM_VirtualFront", "EE_VirtualFront", "FP1_", "FP2_")
 MIN_LOAD = 20.0  # N, CoP shown only while the foot loads its plate
 
 
 def load(path):
-    d = pd.read_csv(path)
-    cols = [c for c in d.columns if c.startswith(FILTERED) and d[c].notna().all()]
-    d[cols] = filtfilt(B, A, d[cols].to_numpy(float), axis=0)
-    return d
+    return pd.read_csv(path)
+
+
+def lowpass_for_plot(values):
+    """Filter a tracker-derived plot signal without changing the source data."""
+    values = np.asarray(values, dtype=float)
+    if len(values) <= 3 * max(len(A), len(B)):
+        raise ValueError(f"Need more than {3 * max(len(A), len(B))} samples to filter; got {len(values)}")
+    return filtfilt(B, A, values)
 
 
 def trunk_flexion(d, i0):
@@ -35,6 +39,7 @@ def trunk_flexion(d, i0):
     axis = np.argmax(np.abs(R[i0, 2]))
     v = R[:, :, axis] * np.sign(R[i0, 2, axis])
     angle = np.degrees(np.arctan2(-v[:, 0], v[:, 2]))
+    angle = np.rad2deg(np.unwrap(np.deg2rad(angle)))
     return angle - angle[i0]
 
 
@@ -45,9 +50,11 @@ def cut(path):
     i0 = started[0] if started.size else 0  # Space pressed: seated reference
 
     fig, axes = plt.subplots(4, 1, sharex=True, figsize=(11, 9), layout="constrained")
-    axes[0].plot(t, (d["CoM_m23"] - d["CoM_m23"].iloc[i0]) * 100, "k")
+    pelvis_height = lowpass_for_plot(d["CoM_m23"].to_numpy(float))
+    trunk_angle = lowpass_for_plot(trunk_flexion(d, i0))
+    axes[0].plot(t, (pelvis_height - pelvis_height[i0]) * 100, "k")
     axes[0].set_ylabel("Pelvis up (cm)")
-    axes[1].plot(t, trunk_flexion(d, i0), "k")
+    axes[1].plot(t, trunk_angle, "k")
     axes[1].set_ylabel("Trunk flexion (deg)")
     for fp, color in (("FP1", "C0"), ("FP2", "C3")):
         fz = d[f"{fp}_Fz"].to_numpy()
@@ -56,13 +63,12 @@ def cut(path):
         axes[3].plot(t, np.where(np.abs(fz) > MIN_LOAD, cop, np.nan), color, label=fp)
     axes[2].set_ylabel("Fz (N)")
     axes[3].set_ylabel("CoP forward (cm)")
-    axes[3].set_xlabel("Time (s)")
     axes[2].legend(loc="upper right")
+    axes[3].set_xlabel("Time (s)")
     for ax in axes:
         ax.grid(alpha=0.3)
         if started.size:  # Space, and Go after the 3 s countdown
-            for x in (t[i0], t[i0] + 3):
-                ax.axvline(x, color="0.6", ls=":")
+            ax.axvline(t[i0] + 3, color="0.6", ls=":")
 
     marks, lines, action = {}, {}, {"key": "n"}
 
