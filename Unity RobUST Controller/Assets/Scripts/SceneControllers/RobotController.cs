@@ -73,6 +73,10 @@ public class RobotController : MonoBehaviour
     [Header("Sit-to-Walk Trajectories")]
     [Tooltip("Target duration of the movement [s]. IMPEDANCE and ASSIST_AS_NEEDED play from the position captured when Space starts the trial. NoVR subjects averaged 0.79 s.")]
     [SerializeField] private double stsDuration = 2.0;
+    [Tooltip("Load the subject's own path (ExperimentLogs/<Subject ID>/SitToWalk_GPR_*_<Subject ID>_normalized.csv, from build_subject_path.py) instead of the group path. Read at Play start.")]
+    [SerializeField] private bool useSubjectPath = false;
+    [Tooltip("Scales the forward (AP) part of the assist-as-needed paths about the seated start; vertical unchanged. 1 = natural, >1 more forward lean, <1 more upright. Read on Space.")]
+    [SerializeField, Range(0.5f, 1.5f)] private float pathAPScale = 1.0f;
 
     // Measured floor-to-seat height [m]. The pelvis offset is captured live at each trial start.
     private const double chairHeight = 0.4318;
@@ -103,6 +107,7 @@ public class RobotController : MonoBehaviour
     private volatile bool isSeatedPoseValid = false;
     private double riseHeight = 0.0; // vertical scale [m], captured on Space
     private double trialLegLength; // horizontal scale captured with the path
+    private double trialAPScale = 1.0; // pathAPScale captured with the path
     private double trajectoryElapsedTime = 0.0;
     private double comCompletedTime = -1.0, eeCompletedTime = -1.0; // trial time each body reached its path end, -1 before
     private volatile float shownProgress; // progress bar: the driven body's progress, the CoM's when both are driven
@@ -528,12 +533,13 @@ public class RobotController : MonoBehaviour
         isSeatedPoseValid = true;
         riseHeight = rise;
         trialLegLength = userLegLength;
+        trialAPScale = pathAPScale;
         // Baseline trials get no reference path, so none is shown and the subject moves naturally
         if (comTrajDisplacements != null && !IsBaseline) CoMPath = BuildPath(comTrajDisplacements, comPos, rise);
         EEPath = eeAssistController != null && !IsBaseline ? BuildPath(eeTrajDisplacements, eePos, rise) : null;
         // Same lock as the control loop's Log, so the trial starts on a frame boundary.
         dataLogger?.BeginTrial(numCables.ToString(), trialLegLength, chairHeight,
-            seatedCoMHeight, eePos.z - robotDescription.FloorZ, rise, comPos, eePos, CoMPath, EEPath);
+            seatedCoMHeight, eePos.z - robotDescription.FloorZ, rise, trialAPScale, comPos, eePos, CoMPath, EEPath);
         //Debug.Log($"[RobotController] Seated CoM height {seatedCoMHeight:F3}m, leg length {userLegLength:F3}m, rise height {riseHeight:F3}m.");
         return true;
     }
@@ -541,7 +547,7 @@ public class RobotController : MonoBehaviour
     // The whole reference path in the Robot Frame, scaled to this subject and starting at the seated position.
     private double3[] BuildPath(double3[] displacements, in double3 origin, double rise)
     {
-        double3 scale = new double3(trialLegLength, trialLegLength, rise);
+        double3 scale = new double3(trialLegLength * trialAPScale, trialLegLength, rise); // x is AP (forward = -x)
         double3[] path = new double3[displacements.Length];
         for (int i = 0; i < path.Length; i++) path[i] = origin + displacements[i] * scale;
         return path;
@@ -993,8 +999,19 @@ public class RobotController : MonoBehaviour
     // Local helpers for loading both CoM and EE trajectories. Returns whether the EE trajectory loaded.
     private bool LoadTrajectories()
     {
-        bool pSuccess = LoadSingleTrajectory(CoMTrajectoryCsvName, out comTrajDisplacements, out comTrajVelocities, "CoM");
-        bool tSuccess = LoadSingleTrajectory(EETrajectoryCsvName, out eeTrajDisplacements, out eeTrajVelocities, "EE");
+        string comCsv = CoMTrajectoryCsvName, eeCsv = EETrajectoryCsvName;
+        if (useSubjectPath)
+        {
+            // Full paths: LoadSingleTrajectory's Path.Combine keeps a rooted path as is
+            string id = subjectID.Trim();
+            string folder = System.IO.Path.Combine(dataLogger.BaseFolder, id);
+            string com = System.IO.Path.Combine(folder, $"SitToWalk_GPR_Pelvis_{id}_normalized.csv");
+            string ee = System.IO.Path.Combine(folder, $"SitToWalk_GPR_Trunk_{id}_normalized.csv");
+            if (System.IO.File.Exists(com) && System.IO.File.Exists(ee)) { comCsv = com; eeCsv = ee; }
+            else Debug.LogWarning($"[RobotController] Subject path not found in {folder}. Using the GROUP path.");
+        }
+        bool pSuccess = LoadSingleTrajectory(comCsv, out comTrajDisplacements, out comTrajVelocities, "CoM");
+        bool tSuccess = LoadSingleTrajectory(eeCsv, out eeTrajDisplacements, out eeTrajVelocities, "EE");
 
         if (!tSuccess && pSuccess)
         {

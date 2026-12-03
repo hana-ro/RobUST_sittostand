@@ -45,7 +45,7 @@ public class DataLogger
     {
         public int StartFrame;
         public string CableConfig;
-        public double LegLength, ChairHeight, SeatedCoMHeight, SeatedEEHeight, Rise;
+        public double LegLength, ChairHeight, SeatedCoMHeight, SeatedEEHeight, Rise, APScale;
         public double3 SeatedCoM, SeatedEE;
         public double3[] CoMPath, EEPath; // null when that trajectory did not load
     }
@@ -147,8 +147,9 @@ public class DataLogger
     /// <param name="seatedCoMHeight">Seated CoM tracking point above the floor [m]</param>
     /// <param name="seatedEEHeight">Seated EE tracking point above the floor [m]</param>
     /// <param name="rise">Vertical path scale: leg length minus seated CoM height [m]</param>
+    /// <param name="apScale">Scale applied to the forward (AP) part of the paths</param>
     public void BeginTrial(string cableConfig, double legLength, double chairHeight,
-                           double seatedCoMHeight, double seatedEEHeight, double rise,
+                           double seatedCoMHeight, double seatedEEHeight, double rise, double apScale,
                            in double3 seatedCoMPos, in double3 seatedEEPos,
                            double3[] comPath, double3[] eePath)
     {
@@ -161,6 +162,7 @@ public class DataLogger
             SeatedCoMHeight = seatedCoMHeight,
             SeatedEEHeight = seatedEEHeight,
             Rise = rise,
+            APScale = apScale,
             SeatedCoM = seatedCoMPos,
             SeatedEE = seatedEEPos,
             CoMPath = (double3[])comPath?.Clone(),
@@ -210,7 +212,7 @@ public class DataLogger
                 // Per-trial reference: constant over a trial's rows. Path point k sits on the trial's
                 // k-th row (Path_Index = k); later rows leave the path columns blank.
                 sb.Append(",TrialIndex,Trial_CableConfig,Trial_LegLength,Trial_ChairHeight");
-                sb.Append(",Trial_SeatedCoMHeight,Trial_SeatedEEHeight,Trial_Rise");
+                sb.Append(",Trial_SeatedCoMHeight,Trial_SeatedEEHeight,Trial_Rise,Trial_APScale");
                 sb.Append(",Trial_SeatedCoM_Px,Trial_SeatedCoM_Py,Trial_SeatedCoM_Pz");
                 sb.Append(",Trial_SeatedEE_Px,Trial_SeatedEE_Py,Trial_SeatedEE_Pz");
                 sb.Append(",Path_Index,CoM_Path_Px,CoM_Path_Py,CoM_Path_Pz,EE_Path_Px,EE_Path_Py,EE_Path_Pz");
@@ -274,7 +276,7 @@ public class DataLogger
         }
     }
 
-    private const int TrialColumnCount = 13; // TrialIndex through Trial_SeatedEE_Pz
+    private const int TrialColumnCount = 14; // TrialIndex through Trial_SeatedEE_Pz
     private const int PathColumnCount = 7;   // Path_Index and the six path coordinates
 
     // Trial columns, each preceded by a comma, ending the row
@@ -293,6 +295,7 @@ public class DataLogger
         sb.Append(','); AppendNum(sb, t.SeatedCoMHeight);
         sb.Append(','); AppendNum(sb, t.SeatedEEHeight);
         sb.Append(','); AppendNum(sb, t.Rise);
+        sb.Append(','); AppendNum(sb, t.APScale);
         AppendPoint(sb, t.SeatedCoM, true);
         AppendPoint(sb, t.SeatedEE, true);
 
