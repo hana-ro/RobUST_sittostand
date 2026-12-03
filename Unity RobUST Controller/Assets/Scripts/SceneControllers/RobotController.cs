@@ -57,8 +57,14 @@ public class RobotController : MonoBehaviour
     [SerializeField, Label("EE AP Distance")] private float eeAPDistance = 0.20f;
     [Tooltip("Measured medial-lateral width at the EE cable attachments [m].")]
     [SerializeField, Label("EE ML Distance")] private float eeMLDistance = 0.28f;
+
+    [Header("Subject")]
+    [Tooltip("Logs are saved in ExperimentLogs/<Subject ID>/, with a subject info CSV.")]
+    [SerializeField] private string subjectID = "P01";
     [Tooltip("User body mass [kg].")]
     [SerializeField] private float userMass = 70.0f;
+    [Tooltip("Subject leg length: CoM tracker to floor while standing [m]. Scales AP/ML and, with the seated CoM height, sets the vertical rise.")]
+    [SerializeField] private double userLegLength = 1.07;
 
     // GPR trajectory CSVs in Assets/Scripts/Trajectories (legacy Scripts location also supported)
     private const string CoMTrajectoryCsvName = "SitToWalk_GPR_Pelvis_NoVR_normalized.csv";
@@ -67,8 +73,6 @@ public class RobotController : MonoBehaviour
     [Header("Sit-to-Walk Trajectories")]
     [Tooltip("Target duration of the movement [s]. IMPEDANCE and ASSIST_AS_NEEDED play from the position captured when Space starts the trial. NoVR subjects averaged 0.79 s.")]
     [SerializeField] private double stsDuration = 2.0;
-    [Tooltip("Subject leg length: CoM tracker to floor while standing [m]. Scales AP/ML and, with the seated CoM height, sets the vertical rise.")]
-    [SerializeField] private double userLegLength = 1.07;
 
     // Measured floor-to-seat height [m]. The pelvis offset is captured live at each trial start.
     private const double chairHeight = 0.4318;
@@ -132,11 +136,18 @@ public class RobotController : MonoBehaviour
     private double4x4 mockEEPose_RF;
     private double4x4 mockComPose_RF;
 
+    // Baseline phases record one natural trial per Play: the mode is set by the phase, no reference path is shown,
+    // and logging is always on. INTERVENTION works as before.
+    public enum PHASE { BASELINE_NO_ROBOT, BASELINE_TRANSPARENT, INTERVENTION }
+    private bool IsBaseline => phase != PHASE.INTERVENTION;
+
     [Header("Data Logging")]
-    [Tooltip("Check this to record data to RAM. It will be saved to disk on Stop.")]
+    [Tooltip("Check this to record data to RAM. It will be saved to disk on Stop. Always on in baseline phases.")]
     [SerializeField] private volatile bool isLogging = false;
-    [Tooltip("Name of the experiment session for the log file.")]
-    [SerializeField] private string sessionName = "Experiment";
+    [Tooltip("Baseline phases save to <Subject ID>/Baseline, INTERVENTION to <Subject ID>/Intervention. BASELINE_NO_ROBOT runs in OFF, BASELINE_TRANSPARENT in TRANSPARENT.")]
+    [SerializeField] private PHASE phase = PHASE.INTERVENTION;
+    [Tooltip("Optional file name. Leave empty for <Subject ID>_<Phase>_T<number>.")]
+    [SerializeField] private string sessionName = "";
 
     private RobUSTDescription robotDescription;
     private DataLogger dataLogger;
@@ -247,6 +258,12 @@ public class RobotController : MonoBehaviour
         {
             currentControlMode = CONTROL_MODE.OFF; // the Inspector can start here without a CoM trajectory
         }
+        if (IsBaseline)
+        {
+            currentControlMode = phase == PHASE.BASELINE_NO_ROBOT ? CONTROL_MODE.OFF : CONTROL_MODE.TRANSPARENT;
+            isLogging = true;
+            Debug.Log($"[RobotController] {phase}: {currentControlMode}, logging on. Space starts the countdown; stop Play to save the trial.");
+        }
 
         controllerThread = new Thread(controlLoop)
         {
@@ -303,6 +320,14 @@ public class RobotController : MonoBehaviour
         }
 
         if (Keyboard.current == null) return;
+
+        if (IsBaseline)
+        {
+            // The phase sets the mode: Space records, O stops the motors
+            if (Keyboard.current.spaceKey.wasPressedThisFrame) TriggerOrToggleTrajectory();
+            if (Keyboard.current.oKey.wasPressedThisFrame) SetControlMode(CONTROL_MODE.OFF);
+            return;
+        }
 
         if (Keyboard.current.iKey.wasPressedThisFrame)
         {
@@ -395,13 +420,17 @@ public class RobotController : MonoBehaviour
         {
             if (isCountingDown) return;
             if ((currentControlMode == CONTROL_MODE.TRANSPARENT && isReplayPending)
-                || (!isTrajectoryActive && (currentControlMode == CONTROL_MODE.IMPEDANCE
+                || (!isTrajectoryActive && (IsBaseline || currentControlMode == CONTROL_MODE.IMPEDANCE
                     || currentControlMode == CONTROL_MODE.ASSIST_AS_NEEDED)))
             {
                 if (!CaptureTrialOnSpace()) return;
                 countdownMode = currentControlMode;
                 countdownEndTime = Time.unscaledTime + 3f;
                 isCountingDown = true;
+            }
+            else if (IsBaseline)
+            {
+                Debug.LogWarning("[RobotController] Baseline trial already started. Stop Play to save it.");
             }
             else if (currentControlMode != CONTROL_MODE.IMPEDANCE && currentControlMode != CONTROL_MODE.ASSIST_AS_NEEDED)
             {
@@ -499,8 +528,9 @@ public class RobotController : MonoBehaviour
         isSeatedPoseValid = true;
         riseHeight = rise;
         trialLegLength = userLegLength;
-        if (comTrajDisplacements != null) CoMPath = BuildPath(comTrajDisplacements, comPos, rise);
-        EEPath = eeAssistController != null ? BuildPath(eeTrajDisplacements, eePos, rise) : null;
+        // Baseline trials get no reference path, so none is shown and the subject moves naturally
+        if (comTrajDisplacements != null && !IsBaseline) CoMPath = BuildPath(comTrajDisplacements, comPos, rise);
+        EEPath = eeAssistController != null && !IsBaseline ? BuildPath(eeTrajDisplacements, eePos, rise) : null;
         // Same lock as the control loop's Log, so the trial starts on a frame boundary.
         dataLogger?.BeginTrial(numCables.ToString(), trialLegLength, chairHeight,
             seatedCoMHeight, eePos.z - robotDescription.FloorZ, rise, comPos, eePos, CoMPath, EEPath);
@@ -889,6 +919,38 @@ public class RobotController : MonoBehaviour
         return allValid;
     }
 
+    // Saves to ExperimentLogs/<Subject ID>/<Baseline|Intervention>/, numbering trials when no session name is typed,
+    // and records the subject's measurements once in <Subject ID>_subject_info.csv.
+    private void SaveLog()
+    {
+        string id = string.IsNullOrWhiteSpace(subjectID) ? "NoSubject" : subjectID.Trim();
+        string subjectFolder = System.IO.Path.Combine(dataLogger.BaseFolder, id);
+        string folder = System.IO.Path.Combine(subjectFolder, IsBaseline ? "Baseline" : "Intervention");
+        System.IO.Directory.CreateDirectory(folder);
+
+        string name = sessionName.Trim();
+        if (name.Length == 0)
+        {
+            string tag = phase switch
+            {
+                PHASE.BASELINE_NO_ROBOT => "BaselineNoRobot",
+                PHASE.BASELINE_TRANSPARENT => "BaselineTransparent",
+                _ => "Intervention"
+            };
+            string prefix = $"{id}_{tag}_T";
+            name = prefix + (System.IO.Directory.GetFiles(folder, prefix + "*.csv").Length + 1).ToString("00");
+        }
+        dataLogger.WriteToDisk(folder, name);
+
+        string infoPath = System.IO.Path.Combine(subjectFolder, $"{id}_subject_info.csv");
+        string info = FormattableString.Invariant(
+            $"{id},{userMass},{userLegLength},{comAPDistance},{comMLDistance},{eeAPDistance},{eeMLDistance}");
+        if (!System.IO.File.Exists(infoPath))
+            System.IO.File.WriteAllText(infoPath, "SubjectID,Mass_kg,LegLength_m,CoM_AP_m,CoM_ML_m,EE_AP_m,EE_ML_m\n" + info + "\n");
+        else if (System.IO.File.ReadAllLines(infoPath) is string[] lines && (lines.Length < 2 || lines[1] != info))
+            Debug.LogWarning($"[RobotController] Subject values ({info}) differ from {infoPath}, which was kept. Edit or delete it if the new values are right.");
+    }
+
     private void OnDestroy()
     {
         // Clean shutdown of threaded components.
@@ -896,7 +958,7 @@ public class RobotController : MonoBehaviour
         isRunning = false;
         tcpCommunicator?.Disconnect();
         if (dataLogger != null && dataLogger.FrameCount > 0)
-            dataLogger.WriteToDisk(sessionName);
+            SaveLog();
 
         if (s_CircleTexture != null)
         {

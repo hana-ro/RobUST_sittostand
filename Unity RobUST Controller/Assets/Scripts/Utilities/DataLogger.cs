@@ -55,6 +55,7 @@ public class DataLogger
     private int _cursor = 0;
     private int _maxFrames;
     private string _baseFolder;
+    public string BaseFolder => _baseFolder; // ExperimentLogs
 
     private readonly double _anchorEpochSeconds; // Seconds elapsed from Unix epoch (January 1970)
     private readonly long   _anchorTick;
@@ -172,15 +173,15 @@ public class DataLogger
     /// Warning: This allocates memory for string building and performs File I/O.
     /// Do not call during the control loop.
     /// </summary>
-    public void WriteToDisk(string sessionName)
+    public void WriteToDisk(string folder, string sessionName)
     {
         if (_cursor == 0) return;
 
         string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
         string fileName = $"{sessionName}_{timestamp}.csv";
-        string fullPath = Path.Combine(_baseFolder, fileName);
+        string fullPath = Path.Combine(folder, fileName);
 
-        Debug.Log($"[DataLogger] Writing {_cursor} frames to {fileName}...");
+        Debug.Log($"[DataLogger] Writing {_cursor} frames to {fullPath}...");
 
         try
         {
