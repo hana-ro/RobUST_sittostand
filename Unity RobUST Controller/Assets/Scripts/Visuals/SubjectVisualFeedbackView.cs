@@ -19,7 +19,7 @@ public class SubjectVisualFeedbackView : MonoBehaviour
     private RobotController controller;
     private RobotVisualizer visualizer;
     private Material lineMaterial;
-    private GUIStyle titleStyle, countdownStyle, directionStyle;
+    private GUIStyle titleStyle, countdownStyle;
     private double3 origin;  // seated pelvis position, the plot's (0, 0)
     private float2 origin_px; // where (0, 0) sits on screen
     private float pxPerCm;
@@ -46,7 +46,6 @@ public class SubjectVisualFeedbackView : MonoBehaviour
         // Hover keeps the normal colour (the default label style greys on mouse-over)
         titleStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 32, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = Ink }, hover = { textColor = Ink } };
         countdownStyle ??= new GUIStyle(titleStyle) { fontSize = 140, normal = { textColor = Color.black }, hover = { textColor = Color.black } };
-        directionStyle ??= new GUIStyle(titleStyle) { fontSize = 64 };
 
         GUI.color = Color.white;
         GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
@@ -82,7 +81,8 @@ public class SubjectVisualFeedbackView : MonoBehaviour
         pxPerCm = math.min(available.x / range.x, available.y / range.y);
         max += circleClearancePx / pxPerCm;
         range = max - min;
-        float2 lo = new float2((Screen.width - range.x * pxPerCm) / 2f, (Screen.height + range.y * pxPerCm) / 2f); // bottom left
+        float2 lo = new float2((Screen.width - range.x * pxPerCm) / 2f,
+            (Screen.height + range.y * pxPerCm) / 2f); // bottom left
         origin_px = lo + new float2(-min.x, min.y) * pxPerCm;
         float2 hi = ToScreen(max); // top right
 
@@ -113,12 +113,6 @@ public class SubjectVisualFeedbackView : MonoBehaviour
         if (showEE) LiveDot(visualizer.EEPosition, visualizer.EEDeviation);
 
         GUI.color = Color.white;
-        string direction = comPath == null && eePath == null ? "Select A or I, then press Space to capture a trajectory"
-            : controller.IsPostTrialTransparent ? "Move freely; return to sitting, then press Space"
-            : showCoM && showEE ? "Follow the pelvis and trunk trajectories"
-            : showEE ? "Follow the trunk trajectory" : "Follow the pelvis trajectory";
-        GUI.Label(new Rect(0, 0, Screen.width, hi.y), direction, directionStyle); // centred between the screen top and the arrow tip
-
         string countdown = controller.CountdownText;
         if (countdown != null) GUI.Label(new Rect(0, 0, Screen.width, Screen.height), countdown, countdownStyle);
     }
