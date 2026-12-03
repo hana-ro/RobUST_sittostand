@@ -115,13 +115,13 @@ def analyze(csv_path):
     segment, prefix = segment_for(csv_path)
     data = pd.read_csv(csv_path, encoding="utf-8-sig")
     data.columns = data.columns.str.replace(" ", "", regex=False)
-    # Tunnel deviation is >= 0 only while an assist-as-needed trial runs and the body is tracked.
-    active = ((data["ControlMode"].astype(str).str.strip() == "ASSIST_AS_NEEDED")
+    # Tunnel deviation is >= 0 only while an assist-as-needed or FOLLOW trial runs and the body is tracked.
+    active = (data["ControlMode"].astype(str).str.strip().isin(["ASSIST_AS_NEEDED", "FOLLOW"])
               & (data[f"{prefix}_Deviation"] >= 0)).to_numpy()
     edges = np.diff(np.r_[0, active.astype(int), 0])
     trials = list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)))
     if not trials:
-        raise ValueError("no assist-as-needed trial")
+        raise ValueError("no assist-as-needed or FOLLOW trial")
     time = data["Timestamp"].to_numpy(dtype=float)
     for number, (start, end) in enumerate(trials, 1):
         plot_trial(csv_path.name, segment, prefix, data, time, start, end, number)

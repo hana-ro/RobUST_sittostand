@@ -33,7 +33,9 @@ public class RobotController : MonoBehaviour
     [SerializeField] private bool isLabviewControlEnabled = true;
     private bool isForcePlateEnabled = true;
 
-    public enum CONTROL_MODE { OFF, TRANSPARENT, IMPEDANCE, ASSIST_AS_NEEDED }
+    // FOLLOW: an assist-as-needed trial (path, feedback, deviation and progress logged) with transparent forces
+    public enum CONTROL_MODE { OFF, TRANSPARENT, IMPEDANCE, ASSIST_AS_NEEDED, FOLLOW }
+    private static bool FollowsPath(CONTROL_MODE mode) => mode == CONTROL_MODE.ASSIST_AS_NEEDED || mode == CONTROL_MODE.FOLLOW;
     [SerializeField] private volatile CONTROL_MODE currentControlMode = CONTROL_MODE.OFF;
 
     // Values are the cable counts, so a scene saved with numCables as a number keeps its setting
@@ -116,9 +118,8 @@ public class RobotController : MonoBehaviour
     private volatile bool isReplayPending = false; // reset to TRANSPARENT, and Space returns to replayControlMode
     private CONTROL_MODE replayControlMode = CONTROL_MODE.IMPEDANCE;
     // Includes the countdown and retained feedback after an assist-as-needed trial.
-    private bool UsesVirtualFrontTracking => currentControlMode == CONTROL_MODE.ASSIST_AS_NEEDED
-        || (currentControlMode == CONTROL_MODE.TRANSPARENT && isReplayPending
-            && replayControlMode == CONTROL_MODE.ASSIST_AS_NEEDED);
+    private bool UsesVirtualFrontTracking => FollowsPath(currentControlMode)
+        || (currentControlMode == CONTROL_MODE.TRANSPARENT && isReplayPending && FollowsPath(replayControlMode));
     private float countdownEndTime = -1f;
     private bool isCountingDown;
 
@@ -141,15 +142,16 @@ public class RobotController : MonoBehaviour
     private double4x4 mockEEPose_RF;
     private double4x4 mockComPose_RF;
 
-    // Baseline phases record one natural trial per Play: the mode is set by the phase, no reference path is shown,
-    // and logging is always on. INTERVENTION works as before.
-    public enum PHASE { BASELINE_NO_ROBOT, BASELINE_TRANSPARENT, INTERVENTION }
-    private bool IsBaseline => phase != PHASE.INTERVENTION;
+    // The phase sets where the log is saved. Baseline phases also set the mode and show no reference path;
+    // in the other phases the mode keys work as usual.
+    // New values go at the end, so scenes keep their saved phase.
+    public enum PHASE { BASELINE_NO_ROBOT, BASELINE_TRANSPARENT, INTERVENTION, PRE_TEST, POST_TEST }
+    private bool IsBaseline => phase == PHASE.BASELINE_NO_ROBOT || phase == PHASE.BASELINE_TRANSPARENT;
 
     [Header("Data Logging")]
     [Tooltip("Check this to record data to RAM. It will be saved to disk on Stop. Always on in baseline phases.")]
     [SerializeField] private volatile bool isLogging = false;
-    [Tooltip("Baseline phases save to <Subject ID>/Baseline, INTERVENTION to <Subject ID>/Intervention. BASELINE_NO_ROBOT runs in OFF, BASELINE_TRANSPARENT in TRANSPARENT.")]
+    [Tooltip("Saves to <Subject ID>/Baseline, /Test (PRE_TEST, POST_TEST) or /Intervention. BASELINE_NO_ROBOT runs in OFF, BASELINE_TRANSPARENT in TRANSPARENT.")]
     [SerializeField] private PHASE phase = PHASE.INTERVENTION;
     [Tooltip("Optional file name. Leave empty for <Subject ID>_<Phase>_T<number>.")]
     [SerializeField] private string sessionName = "";
@@ -259,7 +261,7 @@ public class RobotController : MonoBehaviour
             if (isEETrajectoryLoaded)
                 eeAssistController = new AssistAsNeededController(EEMaxForceFraction * bodyWeight, EETangentialForceFraction * bodyWeight);
         }
-        else if (currentControlMode == CONTROL_MODE.ASSIST_AS_NEEDED)
+        else if (FollowsPath(currentControlMode))
         {
             currentControlMode = CONTROL_MODE.OFF; // the Inspector can start here without a CoM trajectory
         }
@@ -339,10 +341,11 @@ public class RobotController : MonoBehaviour
             SetControlMode(CONTROL_MODE.IMPEDANCE);
         }
 
-        if (Keyboard.current.aKey.wasPressedThisFrame)
+        if (Keyboard.current.aKey.wasPressedThisFrame || Keyboard.current.fKey.wasPressedThisFrame)
         {
-            if (comAssistController != null) SetControlMode(CONTROL_MODE.ASSIST_AS_NEEDED);
-            else Debug.LogWarning("[RobotController] Assist-as-needed unavailable: the CoM trajectory did not load.");
+            if (comAssistController != null)
+                SetControlMode(Keyboard.current.aKey.wasPressedThisFrame ? CONTROL_MODE.ASSIST_AS_NEEDED : CONTROL_MODE.FOLLOW);
+            else Debug.LogWarning("[RobotController] Assist-as-needed and FOLLOW unavailable: the CoM trajectory did not load.");
         }
 
         if (Keyboard.current.spaceKey.wasPressedThisFrame)
@@ -426,7 +429,7 @@ public class RobotController : MonoBehaviour
             if (isCountingDown) return;
             if ((currentControlMode == CONTROL_MODE.TRANSPARENT && isReplayPending)
                 || (!isTrajectoryActive && (IsBaseline || currentControlMode == CONTROL_MODE.IMPEDANCE
-                    || currentControlMode == CONTROL_MODE.ASSIST_AS_NEEDED)))
+                    || FollowsPath(currentControlMode))))
             {
                 if (!CaptureTrialOnSpace()) return;
                 countdownMode = currentControlMode;
@@ -437,9 +440,9 @@ public class RobotController : MonoBehaviour
             {
                 Debug.LogWarning("[RobotController] Baseline trial already started. Stop Play to save it.");
             }
-            else if (currentControlMode != CONTROL_MODE.IMPEDANCE && currentControlMode != CONTROL_MODE.ASSIST_AS_NEEDED)
+            else if (currentControlMode != CONTROL_MODE.IMPEDANCE && !FollowsPath(currentControlMode))
             {
-                Debug.LogWarning($"[RobotController] Spacebar pressed, but robot is currently in {currentControlMode} mode. Press 'I' for IMPEDANCE or 'A' for ASSIST_AS_NEEDED first.");
+                Debug.LogWarning($"[RobotController] Spacebar pressed, but robot is currently in {currentControlMode} mode. Press 'I' for IMPEDANCE, 'A' for ASSIST_AS_NEEDED or 'F' for FOLLOW first.");
             }
             else if (currentControlMode == CONTROL_MODE.IMPEDANCE && trajectoryElapsedTime < stsDuration)
             {
@@ -463,7 +466,7 @@ public class RobotController : MonoBehaviour
         {
             isCountingDown = false;
             countdownEndTime = -1f;
-            if (!isTrajectoryActive || (currentControlMode != CONTROL_MODE.IMPEDANCE && currentControlMode != CONTROL_MODE.ASSIST_AS_NEEDED))
+            if (!isTrajectoryActive || (currentControlMode != CONTROL_MODE.IMPEDANCE && !FollowsPath(currentControlMode)))
             {
                 return;
             }
@@ -669,7 +672,7 @@ public class RobotController : MonoBehaviour
             {
                 eePose_RF = mockEEPose_RF;
                 comPose_RF = mockComPose_RF;
-                if (currentControlMode == CONTROL_MODE.ASSIST_AS_NEEDED && isTrajectoryActive && !trajectoryTriggered)
+                if (FollowsPath(currentControlMode) && isTrajectoryActive && !trajectoryTriggered)
                     MakeMockTunnelPoses(out comPose_RF, out eePose_RF);
             }
 
@@ -812,6 +815,8 @@ public class RobotController : MonoBehaviour
                         CommandEECables(assistEE, eePose_RF, eeGoalWrench, ref ee_tensions, motor_tension_command);
                         break;
                     case CONTROL_MODE.ASSIST_AS_NEEDED:
+                    case CONTROL_MODE.FOLLOW: // same trial, with transparent forces
+                        bool applyForce = activeControlMode == CONTROL_MODE.ASSIST_AS_NEEDED;
                         if (trajectoryTriggered)
                         {
                             trajectoryTriggered = false;
@@ -831,7 +836,7 @@ public class RobotController : MonoBehaviour
                             {
                                 comAssistController.UpdatePosition(comTrackingPosition);
                                 Wrench comTunnelWrench = Release(comAssistController.computeNextControl(), comAssistController, ref comCompletedTime);
-                                if (assistCoM) comGoalWrench = comTunnelWrench;
+                                if (assistCoM && applyForce) comGoalWrench = comTunnelWrench;
                                 comDeviation = comAssistController.Deviation;
                                 comProgress = comAssistController.Progress;
                             }
@@ -839,7 +844,7 @@ public class RobotController : MonoBehaviour
                             {
                                 eeAssistController.UpdatePosition(eeTrackingPosition);
                                 Wrench eeTunnelWrench = Release(eeAssistController.computeNextControl(), eeAssistController, ref eeCompletedTime);
-                                if (assistEE) eeGoalWrench = eeTunnelWrench;
+                                if (assistEE && applyForce) eeGoalWrench = eeTunnelWrench;
                                 eeDeviation = eeAssistController.Deviation;
                                 eeProgress = eeAssistController.Progress;
                             }
@@ -868,7 +873,16 @@ public class RobotController : MonoBehaviour
                             tcpCommunicator.SetClosedLoopControl();
                         }
                         CommandCoMCables(assistCoM, comPose_RF, comGoalWrench, ref com_tensions, motor_tension_command);
-                        CommandEECables(assistEE, eePose_RF, eeGoalWrench, ref ee_tensions, motor_tension_command);
+                        if (applyForce)
+                        {
+                            CommandEECables(assistEE, eePose_RF, eeGoalWrench, ref ee_tensions, motor_tension_command);
+                        }
+                        else if (assistEE)
+                        {
+                            // FOLLOW: the same light fixed EE tension as TRANSPARENT
+                            ee_tensions = fixedEETensions;
+                            MapTensionsToMotors(ee_tensions, robotDescription.EESolverToMotorMap, motor_tension_command);
+                        }
                         break;
                 }
                 tcpCommunicator.UpdateTensionSetpoint(motor_tension_command);
@@ -925,24 +939,26 @@ public class RobotController : MonoBehaviour
         return allValid;
     }
 
-    // Saves to ExperimentLogs/<Subject ID>/<Baseline|Intervention>/, numbering trials when no session name is typed,
+    // Saves to ExperimentLogs/<Subject ID>/<Baseline|Test|Intervention>/, numbering trials when no session name is typed,
     // and records the subject's measurements once in <Subject ID>_subject_info.csv.
     private void SaveLog()
     {
         string id = string.IsNullOrWhiteSpace(subjectID) ? "NoSubject" : subjectID.Trim();
         string subjectFolder = System.IO.Path.Combine(dataLogger.BaseFolder, id);
-        string folder = System.IO.Path.Combine(subjectFolder, IsBaseline ? "Baseline" : "Intervention");
+        (string phaseFolder, string tag) = phase switch
+        {
+            PHASE.BASELINE_NO_ROBOT => ("Baseline", "BaselineNoRobot"),
+            PHASE.BASELINE_TRANSPARENT => ("Baseline", "BaselineTransparent"),
+            PHASE.PRE_TEST => ("Test", "PreTest"),
+            PHASE.POST_TEST => ("Test", "PostTest"),
+            _ => ("Intervention", "Intervention")
+        };
+        string folder = System.IO.Path.Combine(subjectFolder, phaseFolder);
         System.IO.Directory.CreateDirectory(folder);
 
         string name = sessionName.Trim();
         if (name.Length == 0)
         {
-            string tag = phase switch
-            {
-                PHASE.BASELINE_NO_ROBOT => "BaselineNoRobot",
-                PHASE.BASELINE_TRANSPARENT => "BaselineTransparent",
-                _ => "Intervention"
-            };
             string prefix = $"{id}_{tag}_T";
             name = prefix + (System.IO.Directory.GetFiles(folder, prefix + "*.csv").Length + 1).ToString("00");
         }
@@ -1217,7 +1233,7 @@ public class RobotController : MonoBehaviour
             };
             GUI.Label(new Rect(0, Screen.height / 2f - 50f, Screen.width, 100f), countdown, countdownStyle);
         }
-        if (currentControlMode != CONTROL_MODE.IMPEDANCE && currentControlMode != CONTROL_MODE.ASSIST_AS_NEEDED) return;
+        if (currentControlMode != CONTROL_MODE.IMPEDANCE && !FollowsPath(currentControlMode)) return;
 
         float trackWidth = 240f;
         float marginX = 24f;
