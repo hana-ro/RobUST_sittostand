@@ -6,7 +6,8 @@ Reads <ID>/Baseline/Truncated/*.csv (from cut_trials.py), separating NoRobot (OF
 its first sample, AP/ML in % leg length, vertical in % rise height. One GPR per axis and condition
 exports the same mean and SD metrics as the group CSV format. Transparent paths retain the legacy
 filename used by Unity; NoRobot paths include a _NoRobot suffix.
-Positions are the virtual front points that assist-as-needed tracks. Robot frame: forward = -x, left = -y.
+Positions are the segment centres that Unity tracks and pushes (AP/2 ahead of each back tracker, AP from
+<ID>_subject_info.csv), computed from the raw tracker poses. Robot frame: forward = -x, left = -y.
 """
 import sys
 from pathlib import Path
@@ -23,13 +24,19 @@ TAU = np.linspace(0, 1, N_TIME_POINTS)
 CONDITIONS = {"NoRobot": "OFF", "Transparent": "TRANSPARENT"}
 
 
-def normalize(d, prefix):
+def center(d, prefix, ap):
+    """Segment centre: back tracker position + AP/2 along the tracker's forward (-y) axis, as in RobUSTDescription."""
+    return (d[[f"{prefix}_m{r}3" for r in range(3)]].to_numpy(float)
+            - ap / 2 * d[[f"{prefix}_m{r}1" for r in range(3)]].to_numpy(float))
+
+
+def normalize(d, prefix, ap, leg_length):
     """Trial as 3 x 101: AP forward, vertical up, ML left, in % of leg length / rise height."""
     first = lambda col: d[col].dropna().iloc[0]  # trial columns are blank before Space
-    L = first("Trial_LegLength")
+    L = leg_length
     floor_z = first("Trial_SeatedCoM_Pz") - first("Trial_SeatedCoMHeight")
-    rise = L - (d["CoM_VirtualFront_Pz"].iloc[0] - floor_z)
-    p = d[[f"{prefix}_VirtualFront_P{a}" for a in "xyz"]].to_numpy(float)
+    rise = L - (center(d, "CoM", ap["CoM"])[0, 2] - floor_z)
+    p = center(d, prefix, ap[prefix])
     p -= p[0]
     norm = np.column_stack([-p[:, 0] / L, p[:, 2] / rise, -p[:, 1] / L]) * 100
     return np.array([np.interp(TAU, np.linspace(0, 1, len(p)), axis) for axis in norm.T])
@@ -53,6 +60,8 @@ def main(args):
     else:
         trials_folder = selected / "Baseline" / "Truncated"
     sid = folder.name
+    info = pd.read_csv(next(folder.glob("*_subject_info.csv"))).iloc[0]
+    ap = {"CoM": info["CoM_AP_m"], "EE": info["EE_AP_m"]}
     files = sorted(trials_folder.glob("*.csv"))
     trials_by_condition = {name: [] for name in CONDITIONS}
     for path in files:
@@ -81,7 +90,7 @@ def main(args):
         for color, (condition, trials) in zip(("C0", "C2"), trials_by_condition.items()):
             if not trials:
                 continue
-            norm = np.array([normalize(d, prefix) for d in trials])  # trials x axes x time
+            norm = np.array([normalize(d, prefix, ap, info["LegLength_m"]) for d in trials])  # trials x axes x time
             fits = [fit_and_predict_gpr(np.tile(TAU, len(norm)), norm[:, i].ravel(), TAU) for i in range(3)]
             metrics = pd.DataFrame({
                 "tau": TAU,

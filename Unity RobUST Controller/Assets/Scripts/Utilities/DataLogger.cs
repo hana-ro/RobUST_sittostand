@@ -20,8 +20,8 @@ public class DataLogger
         public double Timestamp;
         public RobotController.CONTROL_MODE ControlMode;
         public double4x4 CoMPoseRF;
-        public double3 CoMVirtualFrontPositionRF;
-        public double3 EEVirtualFrontPositionRF;
+        public double3 CoMCenterPositionRF;
+        public double3 EECenterPositionRF;
         public double4x4 EEPoseRF;
         public ForcePlateData FP1;
         public ForcePlateData FP2;
@@ -45,7 +45,7 @@ public class DataLogger
     {
         public int StartFrame;
         public string CableConfig;
-        public double LegLength, ChairHeight, SeatedCoMHeight, SeatedEEHeight, Rise, APScale;
+        public double ChairHeight, SeatedCoMHeight, SeatedEEHeight, Rise, APScale;
         public double3 SeatedCoM, SeatedEE;
         public double3[] CoMPath, EEPath; // null when that trajectory did not load
     }
@@ -104,7 +104,7 @@ public class DataLogger
                     in Wrench comGoalWrench, in Wrench comSolverWrench, in Wrench comMeasuredWrench, in RBState comGoalState,
                     in Wrench eeGoalWrench, in Wrench eeSolverWrench, in Wrench eeMeasuredWrench, in RBState eeGoalState,
                     double comDeviation, double eeDeviation, double comProgress, double eeProgress,
-                    in double3 comVirtualFrontPosition, in double3 eeVirtualFrontPosition,
+                    in double3 comCenterPosition, in double3 eeCenterPosition,
                     RobotController.CONTROL_MODE controlMode)
     {
         if (_cursor >= _maxFrames) return;
@@ -116,8 +116,8 @@ public class DataLogger
         frame.Timestamp = _anchorEpochSeconds + ((timestamp_tick - _anchorTick) * _tickToSeconds);
         frame.ControlMode = controlMode;
         frame.CoMPoseRF = comPose;
-        frame.CoMVirtualFrontPositionRF = comVirtualFrontPosition;
-        frame.EEVirtualFrontPositionRF = eeVirtualFrontPosition;
+        frame.CoMCenterPositionRF = comCenterPosition;
+        frame.EECenterPositionRF = eeCenterPosition;
         frame.EEPoseRF = eePose;
         frame.FP1 = fp1;
         frame.FP2 = fp2;
@@ -148,7 +148,7 @@ public class DataLogger
     /// <param name="seatedEEHeight">Seated EE tracking point above the floor [m]</param>
     /// <param name="rise">Vertical path scale: leg length minus seated CoM height [m]</param>
     /// <param name="apScale">Scale applied to the forward (AP) part of the paths</param>
-    public void BeginTrial(string cableConfig, double legLength, double chairHeight,
+    public void BeginTrial(string cableConfig, double chairHeight,
                            double seatedCoMHeight, double seatedEEHeight, double rise, double apScale,
                            in double3 seatedCoMPos, in double3 seatedEEPos,
                            double3[] comPath, double3[] eePath)
@@ -157,7 +157,6 @@ public class DataLogger
         {
             StartFrame = _cursor,
             CableConfig = cableConfig,
-            LegLength = legLength,
             ChairHeight = chairHeight,
             SeatedCoMHeight = seatedCoMHeight,
             SeatedEEHeight = seatedEEHeight,
@@ -207,11 +206,11 @@ public class DataLogger
                 sb.Append("EE_Solver_Fx,EE_Solver_Fy,EE_Solver_Fz,EE_Solver_Tx,EE_Solver_Ty,EE_Solver_Tz,");
                 sb.Append("EE_Measured_Fx,EE_Measured_Fy,EE_Measured_Fz,EE_Measured_Tx,EE_Measured_Ty,EE_Measured_Tz,");
                 sb.Append("EE_Goal_Px,EE_Goal_Py,EE_Goal_Pz,EE_Goal_Ex,EE_Goal_Ey,EE_Goal_Ez,EE_Goal_Vx,EE_Goal_Vy,EE_Goal_Vz,EE_Goal_Wx,EE_Goal_Wy,EE_Goal_Wz,");
-                sb.Append("CoM_Deviation,EE_Deviation,CoM_Progress,EE_Progress,CoM_VirtualFront_Px,CoM_VirtualFront_Py,CoM_VirtualFront_Pz,ControlMode");
-                sb.Append(",EE_VirtualFront_Px,EE_VirtualFront_Py,EE_VirtualFront_Pz");
+                sb.Append("CoM_Deviation,EE_Deviation,CoM_Progress,EE_Progress,CoM_Center_Px,CoM_Center_Py,CoM_Center_Pz,ControlMode");
+                sb.Append(",EE_Center_Px,EE_Center_Py,EE_Center_Pz");
                 // Per-trial reference: constant over a trial's rows. Path point k sits on the trial's
                 // k-th row (Path_Index = k); later rows leave the path columns blank.
-                sb.Append(",TrialIndex,Trial_CableConfig,Trial_LegLength,Trial_ChairHeight");
+                sb.Append(",TrialIndex,Trial_CableConfig,Trial_ChairHeight");
                 sb.Append(",Trial_SeatedCoMHeight,Trial_SeatedEEHeight,Trial_Rise,Trial_APScale");
                 sb.Append(",Trial_SeatedCoM_Px,Trial_SeatedCoM_Py,Trial_SeatedCoM_Pz");
                 sb.Append(",Trial_SeatedEE_Px,Trial_SeatedEE_Py,Trial_SeatedEE_Pz");
@@ -256,13 +255,13 @@ public class DataLogger
                     AppendNum(sb, f.EEDeviation).Append(',');
                     AppendNum(sb, f.CoMProgress).Append(',');
                     AppendNum(sb, f.EEProgress);
-                    sb.Append(',').Append(f.CoMVirtualFrontPositionRF.x.ToString("G17", CultureInfo.InvariantCulture));
-                    sb.Append(',').Append(f.CoMVirtualFrontPositionRF.y.ToString("G17", CultureInfo.InvariantCulture));
-                    sb.Append(',').Append(f.CoMVirtualFrontPositionRF.z.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.CoMCenterPositionRF.x.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.CoMCenterPositionRF.y.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.CoMCenterPositionRF.z.ToString("G17", CultureInfo.InvariantCulture));
                     sb.Append(',').Append(f.ControlMode.ToString());
-                    sb.Append(',').Append(f.EEVirtualFrontPositionRF.x.ToString("G17", CultureInfo.InvariantCulture));
-                    sb.Append(',').Append(f.EEVirtualFrontPositionRF.y.ToString("G17", CultureInfo.InvariantCulture));
-                    sb.Append(',').Append(f.EEVirtualFrontPositionRF.z.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.EECenterPositionRF.x.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.EECenterPositionRF.y.ToString("G17", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(f.EECenterPositionRF.z.ToString("G17", CultureInfo.InvariantCulture));
                     AppendTrial(sb, f.TrialIndex, i);
 
                     writer.WriteLine(sb.ToString());
@@ -276,7 +275,7 @@ public class DataLogger
         }
     }
 
-    private const int TrialColumnCount = 14; // TrialIndex through Trial_SeatedEE_Pz
+    private const int TrialColumnCount = 13; // TrialIndex through Trial_SeatedEE_Pz
     private const int PathColumnCount = 7;   // Path_Index and the six path coordinates
 
     // Trial columns, each preceded by a comma, ending the row
@@ -290,7 +289,6 @@ public class DataLogger
         }
         TrialInfo t = _trials[trialIndex - 1];
         sb.Append(',').Append(t.CableConfig);
-        sb.Append(','); AppendNum(sb, t.LegLength);
         sb.Append(','); AppendNum(sb, t.ChairHeight);
         sb.Append(','); AppendNum(sb, t.SeatedCoMHeight);
         sb.Append(','); AppendNum(sb, t.SeatedEEHeight);

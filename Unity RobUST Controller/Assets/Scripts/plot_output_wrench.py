@@ -1,10 +1,10 @@
 """Pick a CSV folder and plot the commanded (solver) versus measured output
-wrench of a body segment for each file.
+wrench of each driven body segment in each file.
 
-The segment is chosen from the file name, e.g. "Trunk_3_2026-11-17_15-28-43.csv":
-  Pelvis -> CoM_* columns
-  Trunk  -> EE_* columns
-Files naming neither segment are skipped with a warning.
+The segment(s) are chosen from the Trial_CableConfig column written by
+DataLogger.cs (COM_ONLY -> Pelvis/CoM, EE_ONLY -> Trunk/EE, COM_AND_EE -> both).
+Older CSVs without Trial_CableConfig fall back to the file name ("Pelvis" or
+"Trunk") or non-zero wrench columns. Non-trial CSVs are skipped with a warning.
 
 Error metrics (average and max absolute error, % error and index of the
 max-error sample) use only assist-as-needed samples.
@@ -25,11 +25,17 @@ import pandas as pd
 
 
 COMPONENTS = ("Fx", "Fy", "Fz", "Tx", "Ty", "Tz")
-# File-name keyword -> CSV column prefix written by DataLogger.cs.
+# Segment name -> CSV column prefix written by DataLogger.cs.
 SEGMENTS = {"Pelvis": "CoM", "Trunk": "EE"}
+CABLE_CONFIG_SEGMENTS = {
+    "COM_ONLY": ("Pelvis",),
+    "EE_ONLY": ("Trunk",),
+    "COM_AND_EE": ("Pelvis", "Trunk"),
+}
 METRIC_MODE = "ASSIST_AS_NEEDED"  # error metrics use only samples in this mode
 MODE_STYLES = {
     "ASSIST_AS_NEEDED": ("A: Assist-as-needed", "#81c784"),
+    "FOLLOW": ("F: Follow", "#ce93d8"),
     "TRANSPARENT": ("T: Transparent", "#bdbdbd"),
     "IMPEDANCE": ("I: Impedance", "#90caf9"),
     "OFF": ("O: Off", "#ffcc80"),
@@ -88,37 +94,41 @@ def segment_for(csv_path):
     return matches[0], SEGMENTS[matches[0]]
 
 
-def plot_csv(csv_path):
-    segment, prefix = segment_for(csv_path)
-    data = pd.read_csv(csv_path, encoding="utf-8-sig")
-    # Accept accidental spaces in headers, e.g. "EE_Solver_ Fx".
-    data.columns = data.columns.str.replace(" ", "", regex=False).str.strip()
-    required = [f"{prefix}_{source}_{c}" for source in ("Solver", "Measured")
-                for c in COMPONENTS]
-    missing = [name for name in required if name not in data.columns]
-    if missing:
-        raise ValueError("Missing columns: " + ", ".join(missing))
-    if data.empty:
-        raise ValueError("CSV contains no samples")
-    data[required] = data[required].apply(pd.to_numeric, errors="raise")
+def _wrench_columns(prefix):
+    return [f"{prefix}_{source}_{c}" for source in ("Solver", "Measured")
+            for c in COMPONENTS]
 
-    if "Timestamp" in data.columns:
-        timestamp = pd.to_numeric(data["Timestamp"], errors="raise")
-        x = timestamp - timestamp.iloc[0]  # Logger timestamps are epoch seconds.
-        xlabel = "Elapsed time (s)"
-    else:
-        x = range(len(data))
-        xlabel = "Sample"
 
-    if "ControlMode" not in data.columns:
-        raise ValueError("Missing ControlMode column; metrics need assist-as-needed samples")
-    regions = mode_regions(x, data["ControlMode"])
-    # Metrics use only assist-as-needed samples; the plots still show the whole CSV.
-    in_aan = (data["ControlMode"].fillna("").astype(str).str.strip().str.upper()
-              == METRIC_MODE).to_numpy()
-    aan_note = ("" if in_aan.any()
-                else " (no assist-as-needed samples, metrics N/A)")
+def segments_for(csv_path, data):
+    """Return [(segment, prefix), ...] from Trial_CableConfig, filename, or non-zero wrench columns."""
+    if "Trial_CableConfig" in data.columns:
+        configs = [c for c in data["Trial_CableConfig"].dropna().astype(str).str.strip().str.upper()
+                   if c and c != "NAN"]
+        if configs:
+            unknown = sorted(set(configs) - set(CABLE_CONFIG_SEGMENTS))
+            if unknown:
+                raise ValueError("Unsupported Trial_CableConfig: " + ", ".join(unknown))
+            chosen = {seg for cfg in configs for seg in CABLE_CONFIG_SEGMENTS[cfg]}
+            return [(seg, SEGMENTS[seg]) for seg in SEGMENTS if seg in chosen]
 
+    name = csv_path.stem.lower()
+    matches = [seg for seg in SEGMENTS if seg.lower() in name]
+    if len(matches) == 1:
+        return [(matches[0], SEGMENTS[matches[0]])]
+
+    available = [(seg, prefix) for seg, prefix in SEGMENTS.items()
+                 if all(col in data.columns for col in _wrench_columns(prefix))]
+    if not available:
+        raise ValueError("Missing wrench columns")
+    active = []
+    for seg, prefix in available:
+        vals = data[_wrench_columns(prefix)].apply(pd.to_numeric, errors="coerce").to_numpy()
+        if np.any(np.abs(vals) > 1e-12):
+            active.append((seg, prefix))
+    return active or available
+
+
+def _plot_segment(csv_path, data, x, xlabel, regions, in_aan, aan_note, segment, prefix):
     fig, axes = plt.subplots(3, 2, figsize=(14, 11), sharex=True,
                              layout="constrained")
     fig.suptitle(f"{csv_path.name}\n{segment} ({prefix}) output wrench{aan_note}")
@@ -166,6 +176,43 @@ def plot_csv(csv_path):
     for ax in axes[-1]:
         ax.set_xlabel(xlabel)
     return fig
+
+
+def plot_csv(csv_path):
+    data = pd.read_csv(csv_path, encoding="utf-8-sig")
+    # Accept accidental spaces in headers, e.g. "EE_Solver_ Fx".
+    data.columns = data.columns.str.replace(" ", "", regex=False).str.strip()
+    if data.empty:
+        raise ValueError("CSV contains no samples")
+    if "ControlMode" not in data.columns:
+        raise ValueError("Missing ControlMode column; metrics need assist-as-needed samples")
+
+    segments = segments_for(csv_path, data)
+    for _, prefix in segments:
+        required = _wrench_columns(prefix)
+        missing = [name for name in required if name not in data.columns]
+        if missing:
+            raise ValueError("Missing columns: " + ", ".join(missing))
+        data[required] = data[required].apply(pd.to_numeric, errors="raise")
+
+    if "Timestamp" in data.columns:
+        timestamp = pd.to_numeric(data["Timestamp"], errors="raise")
+        x = timestamp - timestamp.iloc[0]  # Logger timestamps are epoch seconds.
+        xlabel = "Elapsed time (s)"
+    else:
+        x = range(len(data))
+        xlabel = "Sample"
+
+    regions = mode_regions(x, data["ControlMode"])
+    # Metrics use only assist-as-needed samples; the plots still show the whole CSV.
+    in_aan = (data["ControlMode"].fillna("").astype(str).str.strip().str.upper()
+              == METRIC_MODE).to_numpy()
+    aan_note = ("" if in_aan.any()
+                else " (no assist-as-needed samples, metrics N/A)")
+
+    return [_plot_segment(csv_path, data, x, xlabel, regions, in_aan, aan_note,
+                          segment, prefix)
+            for segment, prefix in segments]
 
 
 def main():

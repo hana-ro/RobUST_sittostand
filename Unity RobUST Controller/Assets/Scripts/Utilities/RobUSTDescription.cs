@@ -49,9 +49,9 @@ public sealed class RobUSTDescription
     /// <summary>CoM anterior-posterior distance [m]</summary>
     public readonly double CoMAPDistance;
 
-    /// <summary>Original front measurement point, assuming a midline back tracker at the same body-local height.</summary>
-    public double3 VirtualFrontCoMPosition(in double4x4 backTrackerPose) =>
-        math.mul(backTrackerPose, new double4(0, -CoMAPDistance, 0, 1)).xyz;
+    /// <summary>Pelvis centre (the wrench point, AP/2 ahead of the midline back tracker) in the robot frame.</summary>
+    public double3 CoMCenterPosition(in double4x4 backTrackerPose) =>
+        math.mul(backTrackerPose, new double4(CoMCenter_CoM_Frame, 1)).xyz;
     
     /// <summary>CoM medial-lateral distance [m]</summary>
     public readonly double CoMMLDistance;
@@ -59,9 +59,9 @@ public sealed class RobUSTDescription
     /// <summary>EE anterior-posterior distance [m]</summary>
     public readonly double EEAPDistance;
 
-    /// <summary>Front trunk point from a midline back tracker, at the same body-local height.</summary>
-    public double3 VirtualFrontEEPosition(in double4x4 backTrackerPose) =>
-        math.mul(backTrackerPose, new double4(0, -EEAPDistance, 0, 1)).xyz;
+    /// <summary>Trunk centre (the wrench point, AP/2 ahead of the midline back tracker) in the robot frame.</summary>
+    public double3 EECenterPosition(in double4x4 backTrackerPose) =>
+        math.mul(backTrackerPose, new double4(EECenter_EE_Frame, 1)).xyz;
 
     /// <summary>EE medial-lateral distance [m]</summary>
     public readonly double EEMLDistance;

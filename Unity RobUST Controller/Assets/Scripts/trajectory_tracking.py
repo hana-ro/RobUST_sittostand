@@ -1,6 +1,7 @@
 """Sagittal trajectory tracking during assist-as-needed trials.
 
-Pick a CSV folder. The file name picks the segment (Pelvis -> CoM, Trunk -> EE).
+Pick a CSV folder. The segment(s) are chosen from Trial_CableConfig (COM_ONLY -> Pelvis/CoM,
+EE_ONLY -> Trunk/EE, COM_AND_EE -> both), with filename/wrench fallback for older logs.
 Each trial (rows where the segment's tunnel is active) gets the actual path against
 the reference path and tunnel walls, and the distance from the path over time.
 
@@ -20,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from plot_output_wrench import segment_for
+from plot_output_wrench import segments_for
 
 INNER_M, OUTER_M = 0.03, 0.06  # AssistAsNeededController tunnel walls
 # RobUSTDescription.FloorZ: mean force-plate corner height, -0.01 m correction
@@ -40,14 +41,30 @@ def distance_to_path(points, path):
     return np.linalg.norm(p - (a + t[..., None] * ab), axis=-1).min(axis=1)
 
 
-def reference_path(data, prefix, segment, start, end):
+def _leg_length(csv_path, rows):
+    """Return subject leg length [m] from legacy Trial_LegLength or *_subject_info.csv, or None."""
+    if "Trial_LegLength" in rows.columns:
+        vals = rows["Trial_LegLength"].dropna()
+        if not vals.empty:
+            return float(vals.iloc[0])
+    for folder in (csv_path.parent, csv_path.parent.parent, csv_path.parent.parent.parent):
+        for info_path in sorted(folder.glob("*_subject_info.csv")):
+            info = pd.read_csv(info_path)
+            if not info.empty and "LegLength_m" in info.columns:
+                return float(info["LegLength_m"].iloc[0])
+    return None
+
+
+def reference_path(csv_path, data, prefix, segment, start, end):
     """(path, seated position, note) for the trial starting at row `start`."""
     if f"{prefix}_Path_Px" in data.columns:
         rows = data[(data["TrialIndex"] == data["TrialIndex"].iloc[start])
                     & data[f"{prefix}_Path_Px"].notna()]
-        seat = "Trial_SeatedCoM" if prefix == "CoM" else "Trial_SeatedEE"
-        return (xyz(rows, f"{prefix}_Path"), xyz(rows, seat)[0],
-                f"logged path, leg length {rows['Trial_LegLength'].iloc[0]:.3f} m")
+        if not rows.empty:
+            seat = "Trial_SeatedCoM" if prefix == "CoM" else "Trial_SeatedEE"
+            L = _leg_length(csv_path, rows)
+            note = f"logged path, leg length {L:.3f} m" if L is not None else "logged path"
+            return xyz(rows, f"{prefix}_Path"), xyz(rows, seat)[0], note
 
     # Rebuild: Robot frame forward is -x, left is -y; x, y scale with leg length, z with rise.
     traj = pd.read_csv(Path(__file__).parent / "Trajectories"
@@ -64,9 +81,10 @@ def reference_path(data, prefix, segment, start, end):
     return build(L), seated, f"rebuilt path, fitted leg length {L:.3f} m (fit error {cost(L) * 1000:.2f} mm)"
 
 
-def plot_trial(name, segment, prefix, data, time, start, end, number):
-    path, seated, note = reference_path(data, prefix, segment, start, end)
-    actual = xyz(data, f"{prefix}_VirtualFront")[start:end]
+def plot_trial(csv_path, segment, prefix, data, time, start, end, number):
+    path, seated, note = reference_path(csv_path, data, prefix, segment, start, end)
+    point = f"{prefix}_Center" if f"{prefix}_Center_Px" in data else f"{prefix}_VirtualFront"  # older logs
+    actual = xyz(data, point)[start:end]
     dev_mm = data[f"{prefix}_Deviation"].to_numpy()[start:end] * INNER_M * 1000
     done = np.flatnonzero(data[f"{prefix}_Progress"].to_numpy()[start:end] >= 1)
     t = time[start:end] - time[start]
@@ -74,7 +92,7 @@ def plot_trial(name, segment, prefix, data, time, start, end, number):
                f"not completed ({data[f'{prefix}_Progress'].iloc[start:end].max():.0%} of path)")
 
     fig, (ax_path, ax_dev) = plt.subplots(1, 2, figsize=(14, 6), layout="constrained")
-    fig.suptitle(f"{name} | {segment} ({prefix}) trial {number} | {outcome} | "
+    fig.suptitle(f"{csv_path.name} | {segment} ({prefix}) trial {number} | {outcome} | "
                  f"max distance {dev_mm.max():.0f} mm | "
                  f"beyond inner wall {np.mean(dev_mm > INNER_M * 1000):.0%} of time\n{note}",
                  fontsize=10)
@@ -112,19 +130,27 @@ def plot_trial(name, segment, prefix, data, time, start, end, number):
 
 
 def analyze(csv_path):
-    segment, prefix = segment_for(csv_path)
     data = pd.read_csv(csv_path, encoding="utf-8-sig")
-    data.columns = data.columns.str.replace(" ", "", regex=False)
-    # Tunnel deviation is >= 0 only while an assist-as-needed or FOLLOW trial runs and the body is tracked.
-    active = (data["ControlMode"].astype(str).str.strip().isin(["ASSIST_AS_NEEDED", "FOLLOW"])
-              & (data[f"{prefix}_Deviation"] >= 0)).to_numpy()
-    edges = np.diff(np.r_[0, active.astype(int), 0])
-    trials = list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)))
-    if not trials:
+    data.columns = data.columns.str.replace(" ", "", regex=False).str.strip()
+    if data.empty:
+        raise ValueError("CSV contains no samples")
+    if "ControlMode" not in data.columns:
+        raise ValueError("Missing ControlMode column")
+
+    segments = segments_for(csv_path, data)
+    time = pd.to_numeric(data["Timestamp"], errors="raise").to_numpy(dtype=float)
+    modes = data["ControlMode"].astype(str).str.strip().str.upper().isin(["ASSIST_AS_NEEDED", "FOLLOW"])
+    found_any = False
+    for segment, prefix in segments:
+        # Tunnel deviation is >= 0 only while an assist-as-needed or FOLLOW trial runs and the body is tracked.
+        active = (modes & (pd.to_numeric(data[f"{prefix}_Deviation"], errors="coerce") >= 0)).to_numpy()
+        edges = np.diff(np.r_[0, active.astype(int), 0])
+        trials = list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)))
+        for number, (start, end) in enumerate(trials, 1):
+            found_any = True
+            plot_trial(csv_path, segment, prefix, data, time, start, end, number)
+    if not found_any:
         raise ValueError("no assist-as-needed or FOLLOW trial")
-    time = data["Timestamp"].to_numpy(dtype=float)
-    for number, (start, end) in enumerate(trials, 1):
-        plot_trial(csv_path.name, segment, prefix, data, time, start, end, number)
 
 
 def main():
@@ -134,7 +160,7 @@ def main():
     for csv_path in sorted(Path(folder).glob("*.csv")) if folder else []:
         try:
             analyze(csv_path)
-        except (ValueError, KeyError, OSError) as exc:
+        except (ValueError, KeyError, OSError, pd.errors.ParserError) as exc:
             messagebox.showwarning("CSV skipped", f"{csv_path.name}: {exc}")
     root.destroy()
     plt.show()

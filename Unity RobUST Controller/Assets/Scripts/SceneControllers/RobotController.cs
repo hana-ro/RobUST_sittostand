@@ -51,11 +51,11 @@ public class RobotController : MonoBehaviour
     private volatile CABLE_CONFIG trialCableConfig; // numCables as of the current trial's start
     private CABLE_CONFIG acceptedCableConfig; // last accepted numCables, restored when a change is refused
     private CABLE_CONFIG shownCableConfig; // cables whose pulleys the visualizer shows
-    [Tooltip("Measured anterior-posterior thickness at the CoM cable attachments [m]. Also the back-to-front pelvis offset for assist-as-needed tracking.")]
+    [Tooltip("Measured anterior-posterior thickness at the CoM cable attachments [m]. The tracked pelvis centre is AP/2 ahead of the back tracker.")]
     [SerializeField, Label("CoM AP Distance")] private float comAPDistance = 0.2f;
     [Tooltip("Measured medial-lateral width at the CoM cable attachments [m].")]
     [SerializeField, Label("CoM ML Distance")] private float comMLDistance = 0.3f;
-    [Tooltip("Measured anterior-posterior thickness at the EE cable attachments [m]. Also the back-to-front trunk offset for assist-as-needed tracking.")]
+    [Tooltip("Measured anterior-posterior thickness at the EE cable attachments [m]. The tracked trunk centre is AP/2 ahead of the back tracker.")]
     [SerializeField, Label("EE AP Distance")] private float eeAPDistance = 0.20f;
     [Tooltip("Measured medial-lateral width at the EE cable attachments [m].")]
     [SerializeField, Label("EE ML Distance")] private float eeMLDistance = 0.28f;
@@ -117,9 +117,9 @@ public class RobotController : MonoBehaviour
     private volatile bool isTrajectoryPaused = false;
     private volatile bool isReplayPending = false; // reset to TRANSPARENT, and Space returns to replayControlMode
     private CONTROL_MODE replayControlMode = CONTROL_MODE.IMPEDANCE;
-    // Includes the countdown and retained feedback after an assist-as-needed trial.
-    private bool UsesVirtualFrontTracking => FollowsPath(currentControlMode)
-        || (currentControlMode == CONTROL_MODE.TRANSPARENT && isReplayPending && FollowsPath(replayControlMode));
+    // Paths, tunnel, markers and logs use the segment centres (the wrench points); impedance tracks the tracker origin.
+    private bool UsesCenterTracking => currentControlMode != CONTROL_MODE.IMPEDANCE
+        && !(isReplayPending && replayControlMode == CONTROL_MODE.IMPEDANCE);
     private float countdownEndTime = -1f;
     private bool isCountingDown;
 
@@ -501,11 +501,11 @@ public class RobotController : MonoBehaviour
         }
         if (math.lengthsq(eePose.c3.xyz) <= 0.001)
             eePose = MakePose(comPose.c3.xyz + new double3(0, 0, 0.25), quaternion.RotateZ(-math.PI / 2));
-        double3 trackingPosition = UsesVirtualFrontTracking
-            ? robotDescription.VirtualFrontCoMPosition(comPose) : comPose.c3.xyz;
+        double3 trackingPosition = UsesCenterTracking
+            ? robotDescription.CoMCenterPosition(comPose) : comPose.c3.xyz;
         if (!math.all(math.isfinite(trackingPosition))) return false;
-        double3 eeTrackingPosition = UsesVirtualFrontTracking
-            ? robotDescription.VirtualFrontEEPosition(eePose) : eePose.c3.xyz;
+        double3 eeTrackingPosition = UsesCenterTracking
+            ? robotDescription.EECenterPosition(eePose) : eePose.c3.xyz;
         if (!math.all(math.isfinite(eeTrackingPosition))) return false;
         if (!TryBeginTrial(trackingPosition, eeTrackingPosition)) return false;
         trialCableConfig = numCables;
@@ -539,7 +539,7 @@ public class RobotController : MonoBehaviour
         if (comTrajDisplacements != null && !IsBaseline) CoMPath = BuildPath(comTrajDisplacements, comPos, rise);
         EEPath = eeAssistController != null && !IsBaseline ? BuildPath(eeTrajDisplacements, eePos, rise) : null;
         // Same lock as the control loop's Log, so the trial starts on a frame boundary.
-        dataLogger?.BeginTrial(numCables.ToString(), trialLegLength, chairHeight,
+        dataLogger?.BeginTrial(numCables.ToString(), chairHeight,
             seatedCoMHeight, eePos.z - robotDescription.FloorZ, rise, trialAPScale, comPos, eePos, CoMPath, EEPath);
         //Debug.Log($"[RobotController] Seated CoM height {seatedCoMHeight:F3}m, leg length {userLegLength:F3}m, rise height {riseHeight:F3}m.");
         return true;
@@ -593,11 +593,11 @@ public class RobotController : MonoBehaviour
         double bump = MockPeakDeviation * math.pow(math.sin(math.PI * tau), 2.0); // smooth, largest halfway
         double3 CoM = EvaluateTrajectory(comTrajDisplacements, comTrajVelocities, mockTime, seatedCoMPos_RF).p + bump * new double3(0.6, 0.0, 0.8); // back is +X
         double3 EE = EvaluateTrajectory(eeTrajDisplacements, eeTrajVelocities, mockTime, seatedEEPos_RF).p + bump * new double3(0.8, 0.0, 0.0);
-        // CoM is the virtual front target; reconstruct the physical back pose for simulation.
-        comPose = MakePose(CoM + new double3(0, robotDescription.CoMAPDistance, 0), quaternion.identity);
+        // CoM and EE are the centre targets; place the back trackers so the simulated centres follow them.
+        comPose = MakePose(CoM, quaternion.identity);
+        comPose.c3 = new double4(2 * CoM - robotDescription.CoMCenterPosition(comPose), 1);
         eePose = MakePose(EE, quaternion.RotateZ(-math.PI / 2));
-        // Remove the rotated local offset so the simulated front point follows EE.
-        eePose.c3 = new double4(EE - (robotDescription.VirtualFrontEEPosition(eePose) - EE), 1);
+        eePose.c3 = new double4(2 * EE - robotDescription.EECenterPosition(eePose), 1);
     }
 
     // Sends a wrench through the CoM cables. A zero wrench settles them at minimum tension.
@@ -717,10 +717,10 @@ public class RobotController : MonoBehaviour
                 Wrench comGoalWrench = zeroWrench; // what the controller requested, for logging
                 Wrench eeGoalWrench = zeroWrench;
                 CONTROL_MODE activeControlMode = currentControlMode;
-                double3 virtualFrontCoM = robotDescription.VirtualFrontCoMPosition(comPose_RF);
-                double3 comTrackingPosition = UsesVirtualFrontTracking ? virtualFrontCoM : comPose_RF.c3.xyz;
-                double3 virtualFrontEE = robotDescription.VirtualFrontEEPosition(eePose_RF);
-                double3 eeTrackingPosition = UsesVirtualFrontTracking ? virtualFrontEE : eePose_RF.c3.xyz;
+                double3 centerCoM = robotDescription.CoMCenterPosition(comPose_RF);
+                double3 comTrackingPosition = UsesCenterTracking ? centerCoM : comPose_RF.c3.xyz;
+                double3 centerEE = robotDescription.EECenterPosition(eePose_RF);
+                double3 eeTrackingPosition = UsesCenterTracking ? centerEE : eePose_RF.c3.xyz;
                 // A running trial keeps the cables it started with. Undriven cables log zero tension.
                 CABLE_CONFIG activeCables = ActiveCables;
                 bool assistCoM = DrivesCoM(activeCables);
@@ -909,7 +909,7 @@ public class RobotController : MonoBehaviour
                     dataLogger.Log(loopStartTick, comPose_RF, eePose_RF, fp0, fp1,
                         comGoalWrench, solverWrench, measuredWrench, Xref_com_horizon[0],
                         eeGoalWrench, eeSolverWrench, eeMeasuredWrench, Xref_ee_horizon[0],
-                        comDeviation, eeDeviation, comProgress, eeProgress, virtualFrontCoM, virtualFrontEE, loggedMode);
+                        comDeviation, eeDeviation, comProgress, eeProgress, centerCoM, centerEE, loggedMode);
                 }
                 shownProgress = (float)(assistCoM ? comProgress : eeProgress);
             }
