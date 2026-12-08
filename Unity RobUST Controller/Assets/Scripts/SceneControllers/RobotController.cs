@@ -147,6 +147,7 @@ public class RobotController : MonoBehaviour
     // New values go at the end, so scenes keep their saved phase.
     public enum PHASE { BASELINE_NO_ROBOT, BASELINE_TRANSPARENT, INTERVENTION, PRE_TEST, POST_TEST }
     private bool IsBaseline => phase == PHASE.BASELINE_NO_ROBOT || phase == PHASE.BASELINE_TRANSPARENT;
+    public bool IsTestPhase => phase == PHASE.PRE_TEST || phase == PHASE.POST_TEST;
 
     [Header("Data Logging")]
     [Tooltip("Check this to record data to RAM. It will be saved to disk on Stop. Always on in baseline phases.")]

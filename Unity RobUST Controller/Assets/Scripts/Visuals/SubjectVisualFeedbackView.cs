@@ -127,9 +127,14 @@ public class SubjectVisualFeedbackView : MonoBehaviour
         for (int i = 1; i < path.Length; i++) Line(ToScreen(ToCm(path[i - 1])), ToScreen(ToCm(path[i])), 5f, pathColor);
     }
 
-    // Green on the path, yellow at the inner wall, red at the outer; green outside a trial.
-    private void LiveDot(double3 p, double deviation) =>
-        Dot(p, RobotVisualizer.DeviationColor(math.max(deviation, 0.0)), dotSize);
+    // Pre/post-test phases show position without encoding distance from the path as color.
+    private void LiveDot(double3 p, double deviation)
+    {
+        Color color = controller.IsTestPhase
+            ? Color.black
+            : RobotVisualizer.DeviationColor(math.max(deviation, 0.0));
+        Dot(p, color, dotSize);
+    }
 
     private void Dot(double3 p, Color color, float size)
     {
